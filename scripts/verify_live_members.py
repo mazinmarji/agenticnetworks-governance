@@ -8,7 +8,7 @@ canonical `SafeDeliveryPolicy`, from the center, on every push.
 
 For each member declared in `nornyx.workspace.yaml` (mapped to its shipping repo
 via `services/member-sources.yaml`) it:
-  1. fetches the member's live contract from its default branch (raw URL),
+  1. fetches the member's live contract from main by stable GitHub repository ID,
   2. fetches any file the contract `ref:`s (its vendored canonical policy),
   3. runs `nornyx workspace-check` on the live contract with the canonical
      policy from THIS repo's manifest — failing if the live contract resolves to
@@ -16,7 +16,7 @@ via `services/member-sources.yaml`) it:
 
 Fails closed: a member with no source mapping, an unreachable repo, a missing
 contract, or a divergent policy all exit non-zero. Read-only (GET only); no
-token needed (public raw URLs).
+token needed (public GitHub Contents API).
 
 Private members (marked `visibility: private` in member-sources.yaml) cannot be
 fetched by an unauthenticated central check, so they are deferred to their own
@@ -26,13 +26,12 @@ canonical here. This keeps the center token-free (least privilege).
 
 from __future__ import annotations
 
-import base64
-import json
 import re
 import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -41,28 +40,21 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "nornyx.workspace.yaml"
 SOURCES = ROOT / "services" / "member-sources.yaml"
-RAW = "https://raw.githubusercontent.com/{repo}/{branch}/{path}"
+CONTENTS = "https://api.github.com/repositories/{repository_id}/contents/{path}?ref={branch}"
 _REF_RE = re.compile(r"^\s*ref:\s*([^#\s]+)#", re.MULTILINE)
 
 
-def _fetch(repo: str, path: str, branch: str = "main") -> str:
-    url = RAW.format(repo=repo, branch=branch, path=path)
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 (public GitHub raw)
-            return resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise
-    # raw.githubusercontent.com can 404 for seconds after a member merges (CDN
-    # lag). The contents API is fresh immediately — fall back to it so a member's
-    # first post-merge run isn't a false failure.
-    api = f"https://api.github.com/repos/{repo}/contents/{path}?ref={branch}"
+def _fetch(repository_id: int, path: str, branch: str = "main") -> str:
+    url = CONTENTS.format(
+        repository_id=repository_id,
+        path=urllib.parse.quote(path, safe="/"),
+        branch=urllib.parse.quote(branch, safe=""),
+    )
     req = urllib.request.Request(  # noqa: S310 (public GitHub API)
-        api, headers={"Accept": "application/vnd.github+json", "User-Agent": "agenticnetworks-governance"}
+        url, headers={"Accept": "application/vnd.github.raw+json", "User-Agent": "agenticnetworks-governance"}
     )
     with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
-        payload = json.loads(resp.read().decode("utf-8"))
-    return base64.b64decode(payload["content"]).decode("utf-8")
+        return resp.read().decode("utf-8")
 
 
 def _verify_member(member_path: str, source: dict, canonical: dict) -> tuple[list[str], str | None]:
@@ -73,16 +65,19 @@ def _verify_member(member_path: str, source: dict, canonical: dict) -> tuple[lis
     are enforced by their own in-repo CI, and the local-copy check (layer 1) still
     holds them to canonical here.
     """
-    repo = source.get("repo")
     contract_path = source.get("contract")
-    if not repo or not contract_path:
-        return ([f"{member_path}: source mapping needs both 'repo' and 'contract'"], None)
-
     if str(source.get("visibility", "public")).lower() == "private":
+        if not source.get("repo") or not contract_path:
+            return ([f"{member_path}: private source mapping needs both 'repo' and 'contract'"], None)
         return ([], f"{member_path}: private repo — deferred to its own CI (live central fetch not possible unauthenticated)")
 
+    repository_id = source.get("repository_id")
+    if type(repository_id) is not int or repository_id <= 0 or not contract_path:
+        return ([f"{member_path}: public source mapping needs a positive integer 'repository_id' and 'contract'"], None)
+    repo = f"GitHub repository {repository_id}"
+
     try:
-        contract_text = _fetch(repo, contract_path)
+        contract_text = _fetch(repository_id, contract_path)
     except urllib.error.HTTPError as exc:
         return ([f"{member_path}: live contract {repo}/{contract_path} -> HTTP {exc.code}"], None)
     except (urllib.error.URLError, OSError) as exc:
@@ -101,7 +96,7 @@ def _verify_member(member_path: str, source: dict, canonical: dict) -> tuple[lis
         for ref_file in sorted(set(_REF_RE.findall(contract_text))):
             ref_repo_path = str(contract_dir / ref_file)
             try:
-                (tmpdir / Path(ref_file).name).write_text(_fetch(repo, ref_repo_path), encoding="utf-8")
+                (tmpdir / Path(ref_file).name).write_text(_fetch(repository_id, ref_repo_path), encoding="utf-8")
             except (urllib.error.URLError, OSError) as exc:
                 return ([f"{member_path}: contract refs '{ref_file}' but {repo}/{ref_repo_path} is unreachable: {exc}"], None)
 

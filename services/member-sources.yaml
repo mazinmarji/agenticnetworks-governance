@@ -2,17 +2,18 @@
 # scripts/verify_live_members.py to check the SHIPPING repos (not the local
 # copies) against the canonical SafeDeliveryPolicy.
 #
-# Keyed by the member `path` in nornyx.workspace.yaml. `repo` is owner/name on
-# GitHub; `contract` is the path to that repo's top-level .nyx on its default
-# branch. Every member declared in nornyx.workspace.yaml MUST have an entry here
+# Keyed by the member `path` in nornyx.workspace.yaml. For public members,
+# `repository_id` is GitHub's stable numeric ID; `contract` is its .nyx path
+# on main. Private entries retain `repo` (owner/name) for identification only.
+# Every member declared in nornyx.workspace.yaml MUST have an entry here
 # (the check fails closed on a missing mapping), so adding a member and wiring
 # its live verification stay coupled.
 members:
   services/govflags.nyx:
-    repo: mazinmarji/govflags
+    repository_id: 1283287862  # GovFlags
     contract: govflags.nyx
   services/notify.nyx:
-    repo: mazinmarji/notify
+    repository_id: 1285350019  # Notify
     contract: notify.nyx
   services/mission-control-os.nyx:
     repo: mazinmarji/mission-control-os
